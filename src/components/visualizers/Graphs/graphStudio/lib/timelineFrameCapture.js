@@ -14,6 +14,7 @@ export const IMAGE_FRAMING = {
   slide: 'slide',
   presentation: 'presentation',
 };
+export const VIDEO_EXPORT_SIZE = Object.freeze({ width: 1280, height: 720 });
 export const SLIDE_ASPECT_RATIO = SLIDE_EXPORT_WIDTH / SLIDE_EXPORT_HEIGHT;
 export const CAPTURE_MODE = Object.freeze({
   static: 'static',
@@ -361,6 +362,9 @@ export const serializeSvgElement = ({
     backgroundRect.setAttribute('height', String(finalViewBox.height));
   }
 
+  // XMLSerializer emits the root's SVG namespace. A plain React xmlns
+  // attribute can otherwise be serialized as a second declaration.
+  exportSvg.removeAttribute('xmlns');
   let svgData = new XMLSerializer().serializeToString(exportSvg);
 
   if (!svgData.includes('xmlns=')) {
@@ -466,7 +470,8 @@ export const createCaptureCanvas = (
           height: SLIDE_EXPORT_HEIGHT,
         }
       : viewport;
-  let targetSize = baseSize;
+  let targetSize =
+    captureMode === CAPTURE_MODE.video ? VIDEO_EXPORT_SIZE : baseSize;
   if (pngScale !== undefined) {
     const requestedScale = [1, 2, 3].includes(Number(pngScale))
       ? Number(pngScale)

@@ -5,6 +5,7 @@ import {
   clearLocalDraft,
   parseLocalDraftText,
   readLocalDraft,
+  recoverLocalDraftBackups,
   writeLocalDraft,
 } from '../../src/components/visualizers/Graphs/graphStudio/lib/localDraft.js';
 import { exportProjectJson } from '../../src/components/visualizers/Graphs/graphStudio/lib/projectJson.js';
@@ -31,6 +32,10 @@ const createProject = () =>
 const createStorage = () => {
   const values = new Map();
   return {
+    get length() {
+      return values.size;
+    },
+    key: index => [...values.keys()][index] ?? null,
     getItem: key => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, value),
     removeItem: key => values.delete(key),
@@ -70,6 +75,44 @@ test('invalid local draft is rejected without mutating storage during read', () 
   );
 });
 
+test('unreadable drafts are archived once and retained across fresh saves', () => {
+  const storage = createStorage();
+  for (const text of ['{ first draft', '{ second draft']) {
+    storage.setItem(LOCAL_DRAFT_STORAGE_KEY, text);
+    const { unreadableText } = readLocalDraft(storage);
+    assert.equal(unreadableText, text);
+    assert.equal(
+      recoverLocalDraftBackups(storage, unreadableText).canSave,
+      true
+    );
+    assert.equal(storage.getItem(LOCAL_DRAFT_STORAGE_KEY), text);
+    recoverLocalDraftBackups(storage, unreadableText);
+  }
+  writeLocalDraft({ storage, project: createProject() });
+  assert.deepEqual(
+    recoverLocalDraftBackups(storage)
+      .backups.map(b => b.text)
+      .sort(),
+    ['{ first draft', '{ second draft']
+  );
+});
+
+test('a full storage keeps the original available for download and blocks autosave', () => {
+  const storage = createStorage();
+  storage.setItem(LOCAL_DRAFT_STORAGE_KEY, '{ only copy');
+  storage.setItem = () => {
+    throw new Error('Quota exceeded');
+  };
+  const { unreadableText } = readLocalDraft(storage);
+  const recovery = recoverLocalDraftBackups(storage, unreadableText);
+  assert.equal(recovery.canSave, false);
+  assert.deepEqual(
+    recovery.backups.map(b => b.text),
+    ['{ only copy']
+  );
+  assert.equal(storage.getItem(LOCAL_DRAFT_STORAGE_KEY), '{ only copy');
+});
+
 test('local draft rejects incompatible versions', () => {
   const project = createProject();
   const invalidEnvelope = JSON.stringify({
@@ -104,7 +147,7 @@ test('local draft can be cleared explicitly', () => {
   assert.equal(storage.getItem(LOCAL_DRAFT_STORAGE_KEY), null);
 });
 
-test('local draft clear failures remain observable during corrupt-data cleanup', () => {
+test('local draft clear failures remain observable when removing a draft', () => {
   const storage = {
     removeItem: () => {
       throw new Error('Storage is blocked');

@@ -139,6 +139,7 @@ export const useGraphStudioImportExport = ({
   const cancelExport = useCallback(() => exportAbortRef.current?.abort(), []);
   useEffect(() => () => exportAbortRef.current?.abort(), []);
   const exportReviewActiveRef = useRef(false);
+  const reviewCanvasRef = useRef(null);
   const [isExportCaptureActive, setIsExportCaptureActive] = useState(false);
   const [isVisualExporting, setIsVisualExporting] = useState(false);
   const initialExportFrame =
@@ -263,7 +264,7 @@ export const useGraphStudioImportExport = ({
     exportReviewActiveRef.current = true;
     setIsExportCaptureActive(true);
     setExportFrameIndex(currentFrame);
-    queueExportFrame(currentFrame);
+    reviewCanvasRef.current = queueExportFrame(currentFrame).canvas;
     return true;
   }, [currentFrame, queueExportFrame, setStatus, stopTimeline]);
 
@@ -272,13 +273,14 @@ export const useGraphStudioImportExport = ({
       if (exportInFlightRef.current) return;
       const safeFrame = validateExportFrameIndex(frameIndex, steps.length);
       setExportFrameIndex(safeFrame);
-      queueExportFrame(safeFrame);
+      queueExportFrame(safeFrame, { canvas: reviewCanvasRef.current });
     },
     [queueExportFrame, steps.length]
   );
 
   const endExportReview = useCallback(() => {
     exportReviewActiveRef.current = false;
+    reviewCanvasRef.current = null;
     if (!exportInFlightRef.current) setIsExportCaptureActive(false);
   }, []);
 
@@ -665,11 +667,8 @@ export const useGraphStudioImportExport = ({
     frameIndexes => {
       // Capture immutable state once, resolving only the frame being rendered.
       const snapshotSteps = steps;
-      const canvas = cloneJson(
-        exportReviewActiveRef.current
-          ? exportCapture.canvas
-          : getExportCanvasSnapshot()
-      );
+      // The MP4 confirmation can outlive the review dialog and a window resize.
+      const canvas = exportCapture.canvas;
       const allowedFrames = new Set(frameIndexes);
       const frameSnapshots = {
         get: frameIndex => {
@@ -685,7 +684,7 @@ export const useGraphStudioImportExport = ({
       };
       return { steps: snapshotSteps, frameSnapshots };
     },
-    [exportCapture.canvas, getExportCanvasSnapshot, getFrameGraph, steps]
+    [exportCapture.canvas, getFrameGraph, steps]
   );
 
   const exportVideo = useCallback(async () => {

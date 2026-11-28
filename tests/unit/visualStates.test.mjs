@@ -17,6 +17,9 @@ test('chooses readable node label colors for semantic fills', () => {
   assert.equal(getReadableTextColor('#000000'), '#FFFFFF');
   assert.equal(getReadableTextColor('#FFFFFF'), '#0F172A');
   assert.equal(getReadableTextColor('#3B82F6'), '#0F172A');
+  assert.equal(getReadableTextColor('#000'), '#FFFFFF');
+  assert.equal(getReadableTextColor('#767676'), '#FFFFFF');
+  assert.equal(getReadableTextColor('#777777'), '#000000');
 });
 
 test('normalizes project visual states with stable unique ids', () => {

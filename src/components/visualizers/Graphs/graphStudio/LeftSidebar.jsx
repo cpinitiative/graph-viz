@@ -1,6 +1,7 @@
 import { useId, useState } from 'react';
 import { useCommittedNumberInput } from './hooks/useCommittedNumberInput.js';
 import { DEFAULT_CUSTOM_LEGEND } from './lib/customLegend';
+import { downloadBlob } from './lib/timelineFrameCapture';
 import NativeSelect from './NativeSelect';
 
 const TOOL_OPTIONS = [
@@ -650,6 +651,30 @@ const LeftSidebar = ({
           </button>
         </div>
         <LocalDraftStatus status={draftStatus} />
+        {draftStatus?.backups?.length > 0 && (
+          <div className="space-y-1 px-1 text-xs">
+            <p>
+              A previous draft could not be opened. Download its original data
+              for recovery.
+            </p>
+            {draftStatus.backups.map(({ key, text }, index) => (
+              <button
+                key={key}
+                type="button"
+                className="block underline"
+                onClick={() =>
+                  downloadBlob({
+                    blob: new Blob([text], { type: 'application/json' }),
+                    filename: `graph-studio-draft-backup-${index + 1}.json`,
+                  })
+                }
+              >
+                Download draft backup
+                {draftStatus.backups.length > 1 ? ` ${index + 1}` : ''}
+              </button>
+            ))}
+          </div>
+        )}
       </SidebarSection>
 
       <SidebarSection>

@@ -10,7 +10,11 @@ import {
 } from './timelineFrameCapture.js';
 
 const AVC_CODEC = 'avc1.42E01F';
+const MISSING_AVC_CONFIG =
+  'Video encoder did not provide AVC decoder configuration';
 export const VIDEO_EXPORT_FPS = 30;
+const KEYFRAME_INTERVAL = 3 * VIDEO_EXPORT_FPS;
+const ENCODE_BATCH_SIZE = 8;
 
 export const buildVideoFramePlan = ({
   steps,
@@ -25,12 +29,15 @@ export const buildVideoFramePlan = ({
       )
     : sourceSteps.map((_, index) => index);
 
+  let elapsedMs = 0;
   let outputFrameOffset = 0;
   return selectedFrameIndexes.map(frameIndex => {
     const durationMs = normalizeFrameDuration(
       sourceSteps[frameIndex]?.durationMs
     );
-    const outputFrameCount = Math.max(1, Math.round((durationMs / 1000) * fps));
+    elapsedMs += durationMs;
+    const endFrame = Math.round((elapsedMs * fps) / 1000);
+    const outputFrameCount = Math.max(1, endFrame - outputFrameOffset);
     const descriptor = {
       frameIndex,
       durationMs,
@@ -42,18 +49,23 @@ export const buildVideoFramePlan = ({
   });
 };
 
-const withDefaultColorSpace = meta => {
+const normalizeAvcMetadata = meta => {
   if (!meta?.decoderConfig) return meta;
+  const { description } = meta.decoderConfig;
+  if (!description?.byteLength) {
+    throw new Error(MISSING_AVC_CONFIG);
+  }
   return {
     ...meta,
     decoderConfig: {
       ...meta.decoderConfig,
-      colorSpace: meta.decoderConfig.colorSpace ?? {
-        primaries: 'bt709',
-        transfer: 'bt709',
-        matrix: 'bt709',
-        fullRange: false,
-      },
+      description: ArrayBuffer.isView(description)
+        ? new Uint8Array(
+            description.buffer,
+            description.byteOffset,
+            description.byteLength
+          )
+        : description,
     },
   };
 };
@@ -98,7 +110,7 @@ export async function exportTimelineVideo({
     (await renderFrame(framePlan[0].frameIndex)) ??
     getGraphSvgElement(svgElementId);
   const { canvas, ctx, viewport } = createCaptureCanvas(firstSvg, {
-    framingMode: IMAGE_FRAMING.slide,
+    framingMode: IMAGE_FRAMING.presentation,
     captureMode: CAPTURE_MODE.video,
   });
 
@@ -107,20 +119,35 @@ export async function exportTimelineVideo({
     video: { codec: 'avc', width: canvas.width, height: canvas.height },
     fastStart: 'in-memory',
   });
+  const fps = VIDEO_EXPORT_FPS;
+  const timestampForFrame = index => Math.round((index * 1_000_000) / fps);
   let receivedDecoderConfig = false;
   let encoderError = null;
   const videoEncoder = new VideoEncoder({
     output: (chunk, meta) => {
-      const normalizedMeta = withDefaultColorSpace(meta);
-      if (normalizedMeta?.decoderConfig) receivedDecoderConfig = true;
-      muxer.addVideoChunk(chunk, normalizedMeta);
+      if (encoderError) return;
+      try {
+        const normalizedMeta = normalizeAvcMetadata(meta);
+        const data = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(data);
+        // WebCodecs permits chunks without a duration. The muxer requires one.
+        muxer.addVideoChunkRaw(
+          data,
+          chunk.type,
+          chunk.timestamp,
+          chunk.duration || timestampForFrame(1),
+          normalizedMeta
+        );
+        if (normalizedMeta?.decoderConfig) receivedDecoderConfig = true;
+      } catch (error) {
+        // Exceptions escaping this callback do not reject the encoder's flush.
+        encoderError = error;
+      }
     },
     error: error => {
-      encoderError = error;
-      console.error(error);
+      encoderError ??= error;
     },
   });
-  const fps = VIDEO_EXPORT_FPS;
   let frameIndex = 0;
 
   try {
@@ -147,24 +174,32 @@ export async function exportTimelineVideo({
         viewportHeight: viewport.height,
         framingMode: IMAGE_FRAMING.presentation,
       });
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
       for (let f = 0; f < descriptor.outputFrameCount; f += 1) {
         signal?.throwIfAborted();
         if (encoderError) throw encoderError;
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const timestamp = timestampForFrame(frameIndex);
         const frame = new VideoFrame(canvas, {
-          timestamp: (frameIndex * 1000000) / fps,
+          timestamp,
+          duration: timestampForFrame(frameIndex + 1) - timestamp,
         });
         try {
-          videoEncoder.encode(frame, { keyFrame: frameIndex % fps === 0 });
+          videoEncoder.encode(frame, {
+            keyFrame: frameIndex % KEYFRAME_INTERVAL === 0,
+          });
         } finally {
           frame.close();
         }
         frameIndex += 1;
-        if (videoEncoder.encodeQueueSize >= 8 || frameIndex % 8 === 0) {
+        if (
+          videoEncoder.encodeQueueSize >= ENCODE_BATCH_SIZE ||
+          frameIndex % ENCODE_BATCH_SIZE === 0
+        ) {
           await videoEncoder.flush();
+          if (encoderError) throw encoderError;
           onProgress?.(frameIndex / outputFrames);
           await new Promise(resolve => setTimeout(resolve, 0));
         }
@@ -174,9 +209,7 @@ export async function exportTimelineVideo({
     await videoEncoder.flush();
     if (encoderError) throw encoderError;
     if (!receivedDecoderConfig) {
-      throw new Error(
-        'Video encoder did not provide AVC decoder configuration'
-      );
+      throw new Error(MISSING_AVC_CONFIG);
     }
     signal?.throwIfAborted();
     muxer.finalize();
@@ -184,6 +217,8 @@ export async function exportTimelineVideo({
       blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }),
       filename: 'graph-export.mp4',
     });
+  } catch (error) {
+    throw encoderError ?? error;
   } finally {
     if (videoEncoder.state !== 'closed') videoEncoder.close();
   }

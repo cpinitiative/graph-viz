@@ -69,18 +69,21 @@ const isRecord = value =>
 export const normalizeVisualStateColor = (value, fallback) => {
   const color = String(value ?? '').trim();
   if (HEX_COLOR_PATTERN.test(color)) return color.toUpperCase();
+  if (/^#[0-9a-f]{3}$/i.test(color)) {
+    const digits = Array.from(color.slice(1), digit => digit.repeat(2));
+    return `#${digits.join('').toUpperCase()}`;
+  }
   const fallbackColor = String(fallback ?? '').trim();
   return HEX_COLOR_PATTERN.test(fallbackColor)
     ? fallbackColor.toUpperCase()
     : fallback;
 };
 
-export const getReadableTextColor = value => {
-  const color = normalizeVisualStateColor(value, '#FFFFFF');
+const getRelativeLuminance = color => {
   const channels = [1, 3, 5].map(
     index => Number.parseInt(color.slice(index, index + 2), 16) / 255
   );
-  const luminance = channels
+  return channels
     .map(channel =>
       channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
     )
@@ -89,9 +92,18 @@ export const getReadableTextColor = value => {
         total + channel * [0.2126, 0.7152, 0.0722][index],
       0
     );
-  const whiteContrast = 1.05 / (luminance + 0.05);
-  const blackContrast = (luminance + 0.05) / 0.05;
-  return whiteContrast > blackContrast ? '#FFFFFF' : '#0F172A';
+};
+
+const DARK_LABEL_COLOR = '#0F172A';
+const DARK_LABEL_LUMINANCE = getRelativeLuminance(DARK_LABEL_COLOR);
+
+export const getReadableTextColor = value => {
+  const fill = normalizeVisualStateColor(value, '#FFFFFF');
+  const luminance = getRelativeLuminance(fill);
+  if (1.05 / (luminance + 0.05) >= 4.5) return '#FFFFFF';
+  if ((luminance + 0.05) / (DARK_LABEL_LUMINANCE + 0.05) >= 4.5)
+    return DARK_LABEL_COLOR;
+  return '#000000';
 };
 
 export const slugifyVisualStateId = (value, fallback = 'visual-state') => {
