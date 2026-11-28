@@ -155,8 +155,8 @@ export const treeLayout = (graph, rootId) => {
   const visited = new Set();
   const queue = [{ id: String(root), depth: 0 }];
   visited.add(String(root));
-  while (queue.length) {
-    const { id, depth } = queue.shift();
+  for (let head = 0; head < queue.length; head += 1) {
+    const { id, depth } = queue[head];
     if (!levels[depth]) levels[depth] = [];
     levels[depth].push(id);
     const children = adjacency.get(id) ?? [];
@@ -167,35 +167,30 @@ export const treeLayout = (graph, rootId) => {
       }
     });
   }
+  const unvisited = nodes.filter(node => !visited.has(String(node.id)));
+  for (let index = 0; index < unvisited.length; index += 6) {
+    levels.push(unvisited.slice(index, index + 6).map(node => String(node.id)));
+  }
+
   const placed = new Map();
-  const horizontalPadding = 110;
-  const verticalPadding = 180;
+  const topMargin = 160;
+  const sideMargin = NODE_RADIUS + 8;
+  const rowSpacing = Math.min(
+    180,
+    (VIEWBOX_HEIGHT - 2 * topMargin) / Math.max(1, levels.length - 1)
+  );
   levels.forEach((levelIds, depth) => {
-    const totalWidth = Math.max(1, levelIds.length - 1) * horizontalPadding;
-    const startX = VIEWBOX_WIDTH / 2 - totalWidth / 2;
-    levelIds.forEach((id, index) => {
-      placed.set(
-        id,
-        clampNodePosition({
-          x: startX + index * horizontalPadding,
-          y: 160 + depth * verticalPadding,
-        })
-      );
-    });
-  });
-  let unplacedCursor = 0;
-  const unplaced = nodes.filter(node => !placed.has(String(node.id)));
-  unplaced.forEach(node => {
-    const row = Math.floor(unplacedCursor / 6);
-    const col = unplacedCursor % 6;
-    unplacedCursor += 1;
-    placed.set(
-      String(node.id),
-      clampNodePosition({
-        x: 220 + col * 150,
-        y: 160 + (levels.length + row) * 140,
-      })
+    const columnSpacing = Math.min(
+      110,
+      (VIEWBOX_WIDTH - 2 * sideMargin) / Math.max(1, levelIds.length - 1)
     );
+    const startX = (VIEWBOX_WIDTH - (levelIds.length - 1) * columnSpacing) / 2;
+    levelIds.forEach((id, index) => {
+      placed.set(id, {
+        x: startX + index * columnSpacing,
+        y: topMargin + depth * rowSpacing,
+      });
+    });
   });
   return {
     ...graph,

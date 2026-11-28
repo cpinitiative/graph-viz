@@ -1,6 +1,7 @@
 import { validateProjectPayload } from './projectJson.js';
 
 export const LOCAL_DRAFT_STORAGE_KEY = 'graph-viz:editor:draft:v1';
+const BACKUP_PREFIX = `${LOCAL_DRAFT_STORAGE_KEY}:backup:`;
 export const LOCAL_DRAFT_FORMAT = 'graph-viz-local-draft';
 export const LOCAL_DRAFT_VERSION = 1;
 
@@ -59,9 +60,39 @@ export const readLocalDraft = storage => {
   try {
     return { draft: parseLocalDraftText(storedValue), error: null };
   } catch (error) {
-    // Cleanup happens after mount so React Strict Mode's verification remount
-    // observes the same failure instead of silently replacing it with a new draft.
-    return { draft: null, error };
+    return { draft: null, error, unreadableText: storedValue };
+  }
+};
+
+// Keep each damaged draft under its own key so a later recovery cannot
+// overwrite an older one. Leave the active slot intact until a new edit saves.
+export const recoverLocalDraftBackups = (storage, unreadableText) => {
+  const backups = [];
+  try {
+    for (let i = 0; i < (storage?.length ?? 0); i += 1) {
+      const key = storage.key(i);
+      if (!key?.startsWith(BACKUP_PREFIX)) continue;
+      const text = storage.getItem(key);
+      if (text !== null) backups.push({ key, text });
+    }
+    if (
+      unreadableText !== undefined &&
+      !backups.some(b => b.text === unreadableText)
+    ) {
+      const id = crypto.getRandomValues(new Uint32Array(4)).join('-');
+      const key = BACKUP_PREFIX + id;
+      storage.setItem(key, unreadableText);
+      backups.push({ key, text: unreadableText });
+    }
+    return { backups, canSave: true };
+  } catch {
+    if (
+      unreadableText !== undefined &&
+      !backups.some(b => b.text === unreadableText)
+    ) {
+      backups.push({ key: LOCAL_DRAFT_STORAGE_KEY, text: unreadableText });
+    }
+    return { backups, canSave: unreadableText === undefined };
   }
 };
 

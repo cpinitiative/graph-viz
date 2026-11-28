@@ -4,6 +4,7 @@ import { Buffer } from 'node:buffer';
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'url';
 import { GRAPH_PRESETS } from '../../src/components/visualizers/Graphs/graphStudio/data/graphPresets.js';
+import { compareCameraPixels } from './helpers/mp4Camera.js';
 
 const unexpectedConsoleTypes = new Set(['error']);
 
@@ -944,28 +945,38 @@ test.describe('Graph Studio desktop smoke', () => {
     expect(errors).toEqual([]);
   });
 
-  test('opens normally and removes a corrupt browser draft', async ({
+  test('keeps an unreadable draft downloadable while saving new edits', async ({
     page,
   }) => {
     const errors = watchForUnexpectedErrors(page);
     await page.addInitScript(key => {
-      window.localStorage.setItem(key, '{ broken draft');
+      if (localStorage.getItem(key) === null) {
+        localStorage.setItem(key, '{ broken draft');
+      }
     }, localDraftStorageKey);
 
     await page.goto('/');
     await expect(graphCanvas(page)).toBeVisible();
-    await expect(page.getByTestId('local-draft-recovery-modal')).toHaveCount(0);
-    await expect(page.getByTestId('local-draft-status')).toHaveText(
-      'Recovery draft could not be read. Export the project to avoid losing work.'
+    const backup = page.getByRole('button', {
+      name: 'Download draft backup',
+      exact: true,
+    });
+    await expect(backup).toBeVisible();
+    const description = page.getByPlaceholder(
+      'Describe what happens on this frame...'
     );
-    await expect
-      .poll(() =>
-        page.evaluate(
-          key => window.localStorage.getItem(key),
-          localDraftStorageKey
-        )
-      )
-      .toBeNull();
+    await description.fill('New work');
+    await expect(page.getByTestId('local-draft-status')).toContainText(
+      'Saved locally'
+    );
+    await page.reload();
+    await expect(description).toHaveValue('New work');
+    const downloading = page.waitForEvent('download');
+    await backup.click();
+    const download = await downloading;
+    expect(await fs.readFile(await download.path(), 'utf8')).toBe(
+      '{ broken draft'
+    );
     expect(errors).toEqual([]);
   });
 
@@ -4928,6 +4939,28 @@ while (true) {}
     expect(errors).toEqual([]);
   });
 
+  test('typing a two-digit export end frame preserves the chosen start', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await choosePreset(page, 'dfs');
+    await page.getByRole('button', { name: '+ Keyframe' }).click();
+    const exportMenu = await openExportMenu(page);
+    await exportMenu.getByRole('radio', { name: 'Range' }).check();
+    const start = exportMenu.getByLabel('Export start frame');
+    const end = exportMenu.getByLabel('Export end frame');
+    await end.fill('9');
+    await start.fill('4');
+    await end.clear();
+    await end.pressSequentially('10');
+    await end.press('Tab');
+    await expect(start).toHaveValue('4');
+    await expect(end).toHaveValue('10');
+    await expect(
+      exportMenu.locator('[data-testid^="export-preview-frame-item-"]')
+    ).toHaveCount(7);
+  });
+
   test('exports the preview-selected frame and isolates capture from playback', async ({
     page,
   }) => {
@@ -5141,7 +5174,156 @@ while (true) {}
     ).toBe(true);
   });
 
-  test('smoke exports MP4 when Chromium exposes a supported AVC encoder', async ({
+  for (const surface of ['encoder input', 'decoded MP4']) {
+    test(`matches the reviewed editor pixels in the ${surface}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 1000 });
+      await page.emulateMedia({ colorScheme: 'light' });
+      await page.goto('/');
+      const decoded = surface === 'decoded MP4';
+      if (decoded) {
+        const support = await page.evaluate(async () =>
+          window.VideoEncoder?.isConfigSupported({
+            codec: 'avc1.42E01F',
+            width: 1280,
+            height: 720,
+            avc: { format: 'avc' },
+            bitrate: 5_000_000,
+            framerate: 30,
+          })
+        );
+        test.skip(
+          !support?.supported,
+          'Chromium AVC VideoEncoder is unavailable'
+        );
+      } else {
+        // Exercise the exact pixels sent to WebCodecs on CI without an AVC encoder.
+        await page.evaluate(() => {
+          window.VideoEncoder = class {
+            configure() {}
+            encode(frame) {
+              const canvas = document.createElement('canvas');
+              canvas.width = frame.displayWidth;
+              canvas.height = frame.displayHeight;
+              canvas.getContext('2d').drawImage(frame, 0, 0);
+              window.reviewedEncoderInput = canvas.toDataURL();
+              throw new Error('Captured encoder input');
+            }
+            close() {}
+          };
+        });
+      }
+
+      const editor = graphCanvas(page);
+      const { width, height } = await getRequiredBox(editor);
+      const viewState = { x: -150, y: 30, zoom: 1.6 };
+      const at = (id, color, screenX, screenY) => ({
+        id,
+        label: id,
+        color,
+        x: (screenX - viewState.x) / viewState.zoom,
+        y: (screenY - viewState.y) / viewState.zoom,
+      });
+      const project = {
+        ...pastedProject,
+        graph: {
+          nodes: [
+            at('A', '#2563eb', width * 0.3, height * 0.32),
+            at('B', '#16a34a', width * 0.72, height * 0.54),
+            at('C', '#db2777', -65, height * 0.43),
+          ],
+          edges: [{ id: 'AB', from: 'A', to: 'B', label: '5' }],
+        },
+        timeline: {
+          currentFrame: 0,
+          steps: [
+            {
+              id: 'focus',
+              durationMs: 100,
+              description: 'Inspect A and B',
+              captionVisible: true,
+            },
+          ],
+        },
+        settings: {
+          ...pastedProject.settings,
+          viewState,
+          lockCanvas: true,
+          showLegend: false,
+          showGrid: false,
+          captionOverlay: {
+            enabled: true,
+            position: { x: 0.42, y: 0.86 },
+            style: 'dark',
+            fontSize: 22,
+          },
+        },
+      };
+      await openImportMenu(page);
+      await page.getByTestId('project-import-input').setInputFiles({
+        name: 'camera.graphviz.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify(project)),
+      });
+      await expect(page.getByText('Project imported')).toBeVisible();
+      await expect(editor).toHaveAttribute('data-view-zoom', '1.6');
+      await expect(editor).toHaveAttribute('data-view-x', '-150');
+      await expect(page.getByTestId('frame-caption-overlay')).toContainText(
+        'Inspect A and B'
+      );
+
+      const crop = await getRequiredBox(editor);
+      const hidden = await getRequiredBox(
+        editor.locator('circle[fill="#db2777" i]')
+      );
+      const horizontalPadding = (crop.height * (16 / 9) - crop.width) / 2;
+      // C would be visible inside the left padding if video removed the editor's clip.
+      expect(hidden.x + hidden.width).toBeLessThan(crop.x);
+      expect(hidden.x).toBeGreaterThan(crop.x - horizontalPadding);
+      const screenshot = await editor.screenshot({
+        scale: 'css',
+        style:
+          '[data-testid="graph-studio-status"] { visibility: hidden !important; }',
+      });
+      const menu = await openExportMenu(page);
+      await menu.getByRole('radio', { name: 'Selected' }).check();
+      await menu.getByRole('button', { name: 'Export MP4' }).click();
+      const submit = page.getByRole('button', { name: 'Export', exact: true });
+      let frame;
+      if (decoded) {
+        const download = await expectDownloadFrom({
+          page,
+          locator: submit,
+          filenamePattern: /\.mp4$/,
+        });
+        frame = `data:video/mp4;base64,${(await fs.readFile(await download.path())).toString('base64')}`;
+      } else {
+        await submit.click();
+        await expect(
+          page.getByText('Export failed: Captured encoder input')
+        ).toBeVisible();
+        frame = await page.evaluate(() => window.reviewedEncoderInput);
+      }
+      const pixels = await page.evaluate(compareCameraPixels, {
+        screenshot: `data:image/png;base64,${screenshot.toString('base64')}`,
+        frame,
+        decoded,
+      });
+      expect(pixels.size).toEqual([1280, 720]);
+      for (const [name, count] of Object.entries(pixels.counts)) {
+        expect(count.expected, name).toBeGreaterThan(100);
+        expect(
+          count.overlap / (count.expected + count.actual - count.overlap),
+          name
+        ).toBeGreaterThan(0.87);
+      }
+      expect(pixels.offscreenColor).toBe(0);
+      expect(pixels.inkInPadding).toBe(0);
+    });
+  }
+
+  test('exports a playable MP4 when AVC chunks omit duration', async ({
     page,
   }) => {
     const errors = watchForUnexpectedErrors(page);
@@ -5153,8 +5335,8 @@ while (true) {}
       try {
         const result = await VideoEncoder.isConfigSupported({
           codec: 'avc1.42E01F',
-          width: 1040,
-          height: 584,
+          width: 1280,
+          height: 720,
           avc: { format: 'avc' },
           bitrate: 5_000_000,
           framerate: 30,
@@ -5166,14 +5348,30 @@ while (true) {}
     });
     test.skip(!supportsAvc, 'Chromium AVC VideoEncoder is unavailable');
     await page.evaluate(() => {
-      const nativeFlush = VideoEncoder.prototype.flush;
-      Object.defineProperty(VideoEncoder.prototype, 'flush', {
-        configurable: true,
-        value: async function slowFlush() {
+      window.VideoEncoder = class extends VideoEncoder {
+        constructor({ output, error }) {
+          super({
+            error,
+            output(chunk, metadata) {
+              const data = new Uint8Array(chunk.byteLength);
+              chunk.copyTo(data);
+              output(
+                new EncodedVideoChunk({
+                  data,
+                  type: chunk.type,
+                  timestamp: chunk.timestamp,
+                }),
+                metadata
+              );
+            },
+          });
+        }
+
+        async flush() {
           await new Promise(resolve => window.setTimeout(resolve, 650));
-          return nativeFlush.call(this);
-        },
-      });
+          return super.flush();
+        }
+      };
     });
 
     await choosePreset(page, 'bfs');
@@ -5192,6 +5390,9 @@ while (true) {}
       page.getByRole('button', { name: 'Play timeline' })
     ).toBeVisible();
     const editorFrameAtExportStart = await frameCounter.textContent();
+    const selectedDurationMs = Number(
+      await page.getByTestId('frame-duration-input').inputValue()
+    );
     await exportMenu.getByRole('radio', { name: 'Selected' }).check();
     await exportMenu.getByRole('button', { name: 'Export MP4' }).click();
     await expect(page.getByText('Export MP4 Video')).toBeVisible();
@@ -5215,7 +5416,29 @@ while (true) {}
     expect(download.suggestedFilename()).toBe('graph-export.mp4');
     const videoPath = await download.path();
     expect(videoPath).not.toBeNull();
-    expect((await fs.stat(videoPath)).size).toBeGreaterThan(0);
+    const media = await page.evaluate(
+      async base64 => {
+        const video = document.createElement('video');
+        video.preload = 'auto';
+        await new Promise((resolve, reject) => {
+          video.onloadeddata = resolve;
+          video.onerror = () => reject(new Error(video.error.message));
+          video.src = `data:video/mp4;base64,${base64}`;
+        });
+        return {
+          width: video.videoWidth,
+          height: video.videoHeight,
+          duration: video.duration,
+        };
+      },
+      (await fs.readFile(videoPath)).toString('base64')
+    );
+    expect(media.width).toBe(1280);
+    expect(media.height).toBe(720);
+    expect(media.duration).toBeCloseTo(
+      Math.round((selectedDurationMs * 30) / 1000) / 30,
+      3
+    );
     await expect(page.getByText('Video exported successfully')).toBeVisible();
     await expect(frameCounter).toHaveText(editorFrameAtExportStart);
     await expect(playButton).toBeEnabled();
@@ -5241,8 +5464,8 @@ while (true) {}
       try {
         const result = await VideoEncoder.isConfigSupported({
           codec: 'avc1.42E01F',
-          width: 1040,
-          height: 584,
+          width: 1280,
+          height: 720,
           avc: { format: 'avc' },
           bitrate: 5_000_000,
           framerate: 30,
@@ -5298,6 +5521,59 @@ while (true) {}
         message.includes('Injected MP4 flush failure')
       )
     ).toBe(true);
+  });
+
+  test('MP4 export rejects an AVC stream with no decoder configuration record', async ({
+    page,
+  }) => {
+    const pageErrors = [];
+    const downloads = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    page.on('download', download =>
+      downloads.push(download.suggestedFilename())
+    );
+    await page.addInitScript(() => {
+      window.VideoEncoder = class {
+        constructor({ output }) {
+          this.output = output;
+        }
+        static async isConfigSupported(config) {
+          return { supported: true, config };
+        }
+        configure() {
+          this.state = 'configured';
+        }
+        encode(frame, { keyFrame }) {
+          const chunk = new EncodedVideoChunk({
+            type: keyFrame ? 'key' : 'delta',
+            timestamp: frame.timestamp,
+            duration: 33333,
+            data: new Uint8Array([0, 0, 0, 1, keyFrame ? 0x65 : 0x41]),
+          });
+          const metadata = keyFrame
+            ? { decoderConfig: { codec: 'avc1.42E01F' } }
+            : {};
+          // Native output callbacks run separately from the call to encode().
+          queueMicrotask(() => this.output(chunk, metadata));
+        }
+        async flush() {}
+        close() {
+          this.state = 'closed';
+        }
+      };
+    });
+    await page.goto('/');
+    const exportMenu = await openExportMenu(page);
+    await exportMenu.getByRole('radio', { name: 'Selected' }).check();
+    await exportMenu.getByRole('button', { name: 'Export MP4' }).click();
+    await page.getByRole('button', { name: 'Export', exact: true }).click();
+    await expect(page.getByText(/Export failed: .*AVC.*config/i)).toBeVisible();
+    await expect(page.getByTestId('timeline-playback-button')).toBeEnabled();
+    await expect(page.locator('#graph-studio-export-capture-svg')).toHaveCount(
+      0
+    );
+    expect(pageErrors).toEqual([]);
+    expect(downloads).toEqual([]);
   });
 
   test('imports valid pasted project JSON', async ({ page }) => {

@@ -44,3 +44,20 @@ test('video frame plan drops invalid requested frames', () => {
     [1]
   );
 });
+
+test('video timing stays within half a video frame of each selected timeline boundary', () => {
+  const steps = [80, 85, 250, 800].map(durationMs => ({ durationMs }));
+  const frameIndexes = Array.from({ length: 100 }, (_, index) => index % 3);
+  const plan = buildVideoFramePlan({ steps, frameIndexes });
+  let elapsedMs = 0;
+  let elapsedFrames = 0;
+  for (const frame of plan) {
+    assert.equal(frame.outputFrameOffset, elapsedFrames);
+    elapsedMs += steps[frame.frameIndex].durationMs;
+    elapsedFrames += frame.outputFrameCount;
+    assert.equal(
+      elapsedFrames,
+      Math.round((elapsedMs * VIDEO_EXPORT_FPS) / 1000)
+    );
+  }
+});

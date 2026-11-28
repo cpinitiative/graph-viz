@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  clearLocalDraft,
   readBrowserLocalDraft,
+  recoverLocalDraftBackups,
   writeLocalDraft,
 } from '../lib/localDraft';
 
@@ -26,6 +26,7 @@ export const useGraphStudioLocalDraft = ({ project, startup }) => {
   const [initialState] = useState(() => startup ?? readBrowserLocalDraft());
   const storageRef = useRef(initialState.storage);
   const [autosaveReady, setAutosaveReady] = useState(false);
+  const [backups, setBackups] = useState([]);
   const [draftStatus, setDraftStatus] = useState(() => {
     if (initialState.result.error) {
       return {
@@ -63,16 +64,24 @@ export const useGraphStudioLocalDraft = ({ project, startup }) => {
   }, [project, projectSignature]);
 
   useEffect(() => {
-    if (!initialState.result.error) return undefined;
-    const timeout = window.setTimeout(() => {
-      try {
-        clearLocalDraft(storageRef.current);
-      } catch {
-        // The persistent read warning already tells the user storage is unsafe.
-      }
-    }, 0);
-    return () => window.clearTimeout(timeout);
-  }, [initialState.result.error]);
+    const { unreadableText } = initialState.result;
+    const recovery = recoverLocalDraftBackups(
+      storageRef.current,
+      unreadableText
+    );
+    setBackups(recovery.backups);
+    if (unreadableText === undefined) return;
+    autosaveDisabledRef.current = !recovery.canSave;
+    setDraftStatus(
+      recovery.canSave
+        ? { state: 'idle' }
+        : {
+            state: 'error',
+            message:
+              'Autosave is paused to protect your unreadable draft. Export your current project to save new edits.',
+          }
+    );
+  }, [initialState]);
 
   useEffect(() => {
     if (
@@ -171,5 +180,5 @@ export const useGraphStudioLocalDraft = ({ project, startup }) => {
     return () => window.removeEventListener('pagehide', flushDraft);
   }, [persistLatestProject]);
 
-  return { draftStatus };
+  return { draftStatus: { ...draftStatus, backups } };
 };

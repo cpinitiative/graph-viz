@@ -123,24 +123,28 @@ const ExportModal = ({
   const updateRangeDraft = (field, value) => {
     if (!/^\d*$/.test(value)) return;
     setRangeDraft(previousDraft => ({ ...previousDraft, [field]: value }));
-    if (value !== '') {
+    // An unfinished endpoint can temporarily cross the other endpoint.
+    const ordered =
+      field === 'startFrame'
+        ? Number(value) <= frameRange.endFrame
+        : Number(value) >= frameRange.startFrame;
+    if (value !== '' && ordered) {
       onExportFrameRangeChange?.({ [field]: value });
     }
   };
 
   const normalizeRangeDraft = () => {
+    const field = activeRangeFieldRef.current;
     activeRangeFieldRef.current = null;
+    const startFrame = Number(rangeDraft.startFrame || frameRange.startFrame);
+    const endFrame = Number(rangeDraft.endFrame || frameRange.endFrame);
     const normalizedRange = clampExportFrameRange(
       {
         ...frameRange,
         startFrame:
-          rangeDraft.startFrame === ''
-            ? frameRange.startFrame
-            : rangeDraft.startFrame,
+          field === 'endFrame' ? Math.min(startFrame, endFrame) : startFrame,
         endFrame:
-          rangeDraft.endFrame === ''
-            ? frameRange.endFrame
-            : rangeDraft.endFrame,
+          field === 'startFrame' ? Math.max(startFrame, endFrame) : endFrame,
       },
       totalFrames
     );

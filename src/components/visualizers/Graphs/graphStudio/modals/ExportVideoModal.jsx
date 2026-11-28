@@ -34,8 +34,9 @@ const ExportVideoModal = ({ open, onClose, onExport }) => {
       }
     >
       <p className={modalBodyTextClass}>
-        Export the selected animation frames as a video. Captions appear in
-        their saved canvas positions.
+        Export the selected frames at 1280 × 720 and 30 fps. The video keeps
+        your pan, zoom, captions, and legend. Extra space uses the canvas
+        background color.
       </p>
     </ModalFrame>
   );

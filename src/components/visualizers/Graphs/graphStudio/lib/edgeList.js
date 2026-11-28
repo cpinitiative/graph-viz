@@ -37,7 +37,7 @@ export const parseEdgeListText = (
     throw new Error('Header must be exactly two integers: n m.');
   const n = parseInteger(header[0], 'Header n');
   const m = parseInteger(header[1], 'Header m');
-  if (n < 1) throw new Error('Header n must be at least 1.');
+  if (n < 0) throw new Error('Header n must be at least 0.');
   if (m < 0) throw new Error('Header m must be at least 0.');
   requireLimit(n, PROJECT_LIMITS.nodes, 'Node count');
   requireLimit(m, PROJECT_LIMITS.edges, 'Edge count');

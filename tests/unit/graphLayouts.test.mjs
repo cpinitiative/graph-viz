@@ -7,6 +7,7 @@ import {
   forceDirectedLayout,
   getForceLayoutOptions,
   normalizeForceStrength,
+  treeLayout,
 } from '../../src/components/visualizers/Graphs/graphStudio/lib/graphLayouts.js';
 
 const sampleGraph = {
@@ -99,6 +100,30 @@ const assertFiniteAndInBounds = graph => {
     assert.ok(node.y >= 30 && node.y <= 1370);
   });
 };
+
+test('tree layout keeps deep, wide, and disconnected graphs individually selectable', () => {
+  const nodes = Array.from({ length: 80 }, (_, id) => ({
+    id,
+    label: String(id),
+  }));
+  const makeEdges = (count, parentFor) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `e${i}`,
+      from: parentFor(i),
+      to: i + 1,
+    }));
+  const chain = { nodes: nodes.slice(0, 12), edges: makeEdges(11, i => i) };
+  const star = { nodes: nodes.slice(0, 28), edges: makeEdges(27, () => 0) };
+  const forest = { nodes, edges: makeEdges(11, i => i) };
+  for (const graph of [chain, star, forest]) {
+    const layout = treeLayout(graph);
+    assertFiniteAndInBounds(layout);
+    assert.ok(Math.min(...getPairDistances(layout)) > 44);
+    assert.deepEqual(layout.edges, graph.edges);
+  }
+  const path = treeLayout(chain).nodes;
+  assert.ok(path.slice(1).every((node, i) => node.y > path[i].y));
+});
 
 test('force options normalize strength around one fixed iteration budget', () => {
   assert.equal(normalizeForceStrength(Number.NaN), 1);

@@ -1,4 +1,4 @@
-import { GRAPH_STATE_COLORS } from '../lib/stateColors';
+import { GRAPH_STATE_COLORS } from '../lib/stateColors.js';
 
 const SCRIPT_EXAMPLE_COLORS = {
   currentEdge: GRAPH_STATE_COLORS.edgeHighlighted,
@@ -200,7 +200,7 @@ if (!nodes.length) {
   {
     id: 'dijkstra',
     name: 'Dijkstra Relaxation',
-    description: 'Greedy shortest-path relaxation using numeric edge labels.',
+    description: 'Greedy shortest-path relaxation using nonnegative weights.',
     code: `// Dijkstra relaxation. Edge labels are used as weights when numeric.
 const nodes = api.graph.nodes || [];
 const edges = api.graph.edges || [];
@@ -213,15 +213,22 @@ if (!nodes.length) {
   const adjacency = new Map(ids.map(id => [id, []]));
 
   const weightOf = edge => {
-    const parsed = Number.parseFloat(edge.weight ?? edge.label);
-    return Number.isFinite(parsed) ? parsed : 1;
+    for (const value of [edge.label, edge.weight]) {
+      const text = String(value ?? '').trim();
+      if (text && Number.isFinite(Number(text))) return Number(text);
+    }
+    return 1;
   };
 
   for (const edge of edges) {
     const from = String(edge.from);
     const to = String(edge.to);
     if (!adjacency.has(from) || !adjacency.has(to)) continue;
-    const item = { to, edgeId: edge.id, weight: weightOf(edge) };
+    const weight = weightOf(edge);
+    if (weight < 0) {
+      throw new Error(\`Dijkstra requires nonnegative weights. Edge \${edge.id} has weight \${weight}.\`);
+    }
+    const item = { to, edgeId: edge.id, weight };
     adjacency.get(from).push(item);
     if (edge.directed !== true) {
       adjacency.get(to).push({ to: from, edgeId: edge.id, weight: item.weight });
@@ -316,8 +323,11 @@ if (!nodes.length || !edges.length) {
   };
 
   const weightOf = edge => {
-    const parsed = Number.parseFloat(edge.weight ?? edge.label);
-    return Number.isFinite(parsed) ? parsed : 1;
+    for (const value of [edge.label, edge.weight]) {
+      const text = String(value ?? '').trim();
+      if (text && Number.isFinite(Number(text))) return Number(text);
+    }
+    return 1;
   };
 
   const sortedEdges = edges
